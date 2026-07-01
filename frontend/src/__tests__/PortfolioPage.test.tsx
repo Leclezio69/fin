@@ -14,6 +14,7 @@ vi.mock("recharts", () => ({
 // Mock lightweight-charts
 vi.mock("lightweight-charts", () => ({
   createChart: () => ({
+    addSeries: () => ({ setData: vi.fn(), update: vi.fn() }),
     addLineSeries: () => ({ setData: vi.fn(), update: vi.fn() }),
     timeScale: () => ({ fitContent: vi.fn() }),
     applyOptions: vi.fn(),
@@ -21,6 +22,7 @@ vi.mock("lightweight-charts", () => ({
   }),
   ColorType: { Solid: 0 },
   LineType: { Simple: 0 },
+  LineSeries: class {},
 }));
 
 // Mock EventSource for useMarketData
@@ -29,11 +31,22 @@ class MockEventSource {
   onmessage: ((e: MessageEvent) => void) | null = null;
   onerror: (() => void) | null = null;
   close = vi.fn();
+  addEventListener = vi.fn();
   constructor() {
     setTimeout(() => this.onopen?.(), 0);
   }
 }
 vi.stubGlobal("EventSource", MockEventSource);
+
+// Mock ResizeObserver for MainChart
+vi.stubGlobal(
+  "ResizeObserver",
+  class ResizeObserver {
+    observe = vi.fn();
+    unobserve = vi.fn();
+    disconnect = vi.fn();
+  }
+);
 
 // Mock api module
 vi.mock("@/lib/api", () => ({
