@@ -1,4 +1,39 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
+
+// Helper: wait for SSE connection and at least one price to appear
+async function waitForPrices(page: Page): Promise<void> {
+  await expect(page.getByText("connected")).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator("td.tabular-nums").first()).not.toHaveText("--", {
+    timeout: 10_000,
+  });
+}
+
+// Helper: get the cash balance text from the header
+function cashLocator(page: Page) {
+  // Portfolio value has text-accent-blue; Cash does not
+  return page.locator("header span.font-bold:not(.text-accent-blue)");
+}
+
+// Helper: parse dollar string like "$9,234.56" to number
+function parseDollar(text: string): number {
+  return parseFloat(text.replace(/[$,]/g, ""));
+}
+
+// Helper: execute a trade via the TradeBar and wait for confirmation
+async function executeTrade(
+  page: Page,
+  ticker: string,
+  qty: number,
+  side: "BUY" | "SELL"
+): Promise<void> {
+  await page.getByPlaceholder("Ticker").fill(ticker);
+  await page.getByPlaceholder("Qty").fill(String(qty));
+  await page.getByRole("button", { name: side }).click();
+  // Status message appears briefly, e.g. "BUY 10 AAPL @ $190.12"
+  await expect(
+    page.getByText(new RegExp(`${side} ${qty} ${ticker}`))
+  ).toBeVisible({ timeout: 10_000 });
+}
 
 test.describe("Fresh start", () => {
   test("shows default watchlist and $10k balance", async ({ page }) => {
@@ -42,26 +77,61 @@ test.describe("Watchlist CRUD", () => {
 test.describe("Trading", () => {
   test("buy shares: cash decreases and position appears", async ({ page }) => {
     await page.goto("/");
-    // Wait for prices to be available
-    await expect(page.getByText("connected")).toBeVisible({ timeout: 10_000 });
+    await waitForPrices(page);
 
-    // Look for a trade input or bar - implementation-dependent
-    const tradePanel = page.locator("[class*=Trade]").or(page.getByText("Trade"));
-    if (await tradePanel.isVisible()) {
-      // Trade panel exists - implementation-specific assertions would go here
-      await expect(tradePanel).toBeVisible();
-    }
+    // Capture initial cash balance
+    const cashEl = cashLocator(page);
+    const initialCashText = await cashEl.innerText();
+    const initialCash = parseDollar(initialCashText);
+
+    // Execute a BUY order: 10 shares of AAPL
+    await executeTrade(page, "AAPL", 10, "BUY");
+
+    // Portfolio refreshes immediately after trade — wait for cash to change
+    await expect(cashEl).not.toHaveText(initialCashText, { timeout: 10_000 });
+
+    // Cash should have decreased (spent money buying shares)
+    const newCash = parseDollar(await cashEl.innerText());
+    expect(newCash).toBeLessThan(initialCash);
+
+    // AAPL should appear in the Positions panel
+    // Panel title "Positions" is rendered inside an h2; parent div is the panel
+    const positionsPanel = page.locator("h2", { hasText: "Positions" }).locator("..");
+    await expect(positionsPanel.getByText("AAPL")).toBeVisible({
+      timeout: 10_000,
+    });
   });
 
-  test("sell shares: cash increases and position updates", async ({ page }) => {
+  test("sell shares: cash increases and position quantity decreases", async ({
+    page,
+  }) => {
     await page.goto("/");
-    await expect(page.getByText("connected")).toBeVisible({ timeout: 10_000 });
+    await waitForPrices(page);
 
-    // Placeholder for when trade execution is implemented
-    const tradePanel = page.locator("[class*=Trade]").or(page.getByText("Trade"));
-    if (await tradePanel.isVisible()) {
-      await expect(tradePanel).toBeVisible();
-    }
+    const cashEl = cashLocator(page);
+
+    // First buy 10 AAPL to establish a position
+    const cashBeforeBuyText = await cashEl.innerText();
+    await executeTrade(page, "AAPL", 10, "BUY");
+    await expect(cashEl).not.toHaveText(cashBeforeBuyText, { timeout: 10_000 });
+    const cashAfterBuyText = await cashEl.innerText();
+    expect(parseDollar(cashAfterBuyText)).toBeLessThan(parseDollar(cashBeforeBuyText));
+
+    // Now sell 5 of the 10 AAPL shares
+    await executeTrade(page, "AAPL", 5, "SELL");
+
+    // Cash should increase after the sell
+    await expect(cashEl).not.toHaveText(cashAfterBuyText, { timeout: 10_000 });
+    const cashAfterSell = parseDollar(await cashEl.innerText());
+    expect(cashAfterSell).toBeGreaterThan(parseDollar(cashAfterBuyText));
+
+    // AAPL position should show 5 shares remaining
+    const positionsPanel = page.locator("h2", { hasText: "Positions" }).locator("..");
+    const appleRow = positionsPanel.locator("tr", { hasText: "AAPL" });
+    // Qty column is the second td (index 1, after ticker)
+    await expect(appleRow.locator("td").nth(1)).toHaveText("5", {
+      timeout: 10_000,
+    });
   });
 });
 
@@ -119,23 +189,35 @@ test.describe("AI Chat", () => {
 });
 
 test.describe("SSE resilience", () => {
-  test("reconnects after disconnect", async ({ page }) => {
+  test("reconnects and prices resume after disconnect", async ({ page }) => {
     await page.goto("/");
-    // Wait for initial connection
-    await expect(page.getByText("connected")).toBeVisible({ timeout: 10_000 });
+    // Wait for initial connection and at least one price
+    await waitForPrices(page);
+
+    const firstPriceCell = page.locator("td.tabular-nums").first();
 
     // Simulate disconnect by blocking the SSE endpoint
     await page.route("**/api/stream/prices", (route) => route.abort());
 
-    // Should show reconnecting
+    // Should show reconnecting state
     await expect(page.getByText("reconnecting")).toBeVisible({
       timeout: 10_000,
     });
 
-    // Restore the route
+    // Restore the route to allow reconnection
     await page.unroute("**/api/stream/prices");
 
-    // Should reconnect
+    // Should reconnect successfully
     await expect(page.getByText("connected")).toBeVisible({ timeout: 15_000 });
+
+    // Prices should still be visible (not "--") — previous values preserved
+    await expect(firstPriceCell).not.toHaveText("--", { timeout: 5_000 });
+
+    // Prices should actively update — the simulator fires every 0.5s,
+    // so within 10s we should see at least one price change, confirming SSE is flowing
+    const priceSnapshot = await firstPriceCell.innerText();
+    await expect(firstPriceCell).not.toHaveText(priceSnapshot, {
+      timeout: 10_000,
+    });
   });
 });
