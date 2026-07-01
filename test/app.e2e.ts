@@ -26,7 +26,7 @@ async function executeTrade(
   qty: number,
   side: "BUY" | "SELL"
 ): Promise<void> {
-  await page.getByPlaceholder("Ticker").fill(ticker);
+  await page.getByPlaceholder("Ticker", { exact: true }).fill(ticker);
   await page.getByPlaceholder("Qty").fill(String(qty));
   await page.getByRole("button", { name: side }).click();
   // Status message appears briefly, e.g. "BUY 10 AAPL @ $190.12"
@@ -37,7 +37,10 @@ async function executeTrade(
 
 test.describe("Fresh start", () => {
   test("shows default watchlist and $10k balance", async ({ page }) => {
+    // Portfolio loads async — wait for the API response before asserting balance
+    const portfolioResponse = page.waitForResponse("**/api/portfolio");
     await page.goto("/");
+    await portfolioResponse;
     // Header shows default portfolio value and cash
     await expect(page.getByText("$10,000.00").first()).toBeVisible();
     // App title renders
@@ -196,16 +199,16 @@ test.describe("SSE resilience", () => {
 
     const firstPriceCell = page.locator("td.tabular-nums").first();
 
-    // Simulate disconnect by blocking the SSE endpoint
-    await page.route("**/api/stream/prices", (route) => route.abort());
+    // Simulate disconnect by going offline (triggers EventSource onerror reliably)
+    await page.context().setOffline(true);
 
     // Should show reconnecting state
     await expect(page.getByText("reconnecting")).toBeVisible({
       timeout: 10_000,
     });
 
-    // Restore the route to allow reconnection
-    await page.unroute("**/api/stream/prices");
+    // Restore connection
+    await page.context().setOffline(false);
 
     // Should reconnect successfully
     await expect(page.getByText("connected")).toBeVisible({ timeout: 15_000 });
