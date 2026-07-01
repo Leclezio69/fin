@@ -8,6 +8,12 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
 from app.main import app
+from app.market.cache import price_cache
+
+# Seed price cache with $150 for all tickers the mock uses
+_MOCK_TICKERS = ["AAPL", "GOOGL", "MSFT", "AMZN", "TSLA", "NVDA", "META", "JPM", "V", "NFLX"]
+for _t in _MOCK_TICKERS:
+    price_cache.update(_t, 150.0)
 
 
 @pytest_asyncio.fixture
@@ -40,7 +46,7 @@ async def test_chat_greeting(client):
 
 
 async def test_chat_buy_aapl(client):
-    """Mock buy always buys 10 shares of the matched ticker at $150."""
+    """Mock buy always buys 10 shares of the matched ticker at the cache price."""
     resp = await client.post("/api/chat", json={"message": "buy some AAPL"})
     assert resp.status_code == 200
     data = resp.json()
@@ -71,7 +77,7 @@ async def test_chat_buy_then_sell(client):
     assert data["trades"][0]["ticker"] == "TSLA"
     assert "Errors" not in data["message"]
 
-    # Sell (10 shares at avg cost)
+    # Sell (10 shares at market price)
     resp = await client.post("/api/chat", json={"message": "sell some TSLA"})
     data = resp.json()
     assert "Insufficient" not in data["message"]
